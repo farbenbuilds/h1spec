@@ -252,10 +252,10 @@ async function readResponse(conn: Connection, testCase: TestCase): Promise<boole
 
     if (bytesRead === undefined) {
         if (testCase.expectedTimeout) {
-            console.error(`✅ ${testCase.description}: Server waited successfully`);
+            console.error(`PASS ${testCase.description}: Server waited successfully`);
             return true;
         }
-        console.error(`❌ ${testCase.description}: Read operation timed out`);
+        console.error(`FAIL ${testCase.description}: Read operation timed out`);
         return false;
     }
 
@@ -268,7 +268,7 @@ async function readResponse(conn: Connection, testCase: TestCase): Promise<boole
     ) && (statusCode == 200 && testCase.expectedBody ? (body == testCase.expectedBody) : true);
 
     console.log(
-        `${isSuccess ? "✅" : "❌"} ${testCase.description}: Response Status Code ${statusCode}, Expected ranges: ${JSON.stringify(testCase.expectedStatus)}`
+        `${isSuccess ? "PASS" : "FAIL"} ${testCase.description}: Response Status Code ${statusCode}, Expected ranges: ${JSON.stringify(testCase.expectedStatus)}`
     );
     return isSuccess;
 }
