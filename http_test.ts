@@ -9,6 +9,8 @@ interface TestCase {
     request: string;
     description: string;
     expectedStatus: [number, number][];
+    expectedTimeout?: boolean;
+    expectedBody?: string;
 }
 
 const testCases: TestCase[] = [
@@ -199,7 +201,7 @@ const testCases: TestCase[] = [
 
 // Get host and port from command-line arguments
 const [host, port] = Deno.args;
-if (!host || !port) {
+if (import.meta.main && (!host || !port)) {
     console.error("Usage: deno run --allow-net tcp_http_test.ts <host> <port>");
     Deno.exit(1);
 }
@@ -217,65 +219,59 @@ async function runTests() {
     }
 }
 
-// Run a single test case with a 3-second timeout on reading
-async function runTestCase(testCase: TestCase, host: string, port: number): Promise<boolean> {
+type Connection = Pick<Deno.TcpConn, "unref" | "read" | "write" | "close">;
+type Connect = (options: Deno.ConnectOptions) => Promise<Connection>;
+
+export async function runTestCase(testCase: TestCase, host: string, port: number, connect: Connect = Deno.connect): Promise<boolean> {
     try {
-        const conn = await Deno.connect({ hostname: host, port });
-        conn.unref();
-
-        // Send the request
-        await conn.write(encoder.encode(testCase.request));
-
-        // Set up a read timeout promise
-        const readTimeout = new Promise<boolean>((resolve) => {
-            const timeoutId = setTimeout(() => {
-                if (testCase.expectedTimeout) {
-                    console.error(`✅ ${testCase.description}: Server waited successfully`);
-                    conn.close(); // Ensure the connection is closed on timeout
-                    resolve(true);
-                } else {
-                    console.error(`❌ ${testCase.description}: Read operation timed out`);
-                    conn.close(); // Ensure the connection is closed on timeout
-                    resolve(false);
-                }
-            }, 500);
-
-            const readPromise = (async () => {
-                const buffer = new Uint8Array(1024);
-                try {
-                    // This should ideally wait 100ms to make sure it got the response in full
-                    const bytesRead = await conn.read(buffer);
-
-                    // Clear the timeout if read completes
-                    clearTimeout(timeoutId);
-                    const response = decoder.decode(buffer.subarray(0, bytesRead || 0));
-                    const statusCode = parseStatusCode(response);
-                    const body = parseBody(response);
-
-                    const isSuccess = testCase.expectedStatus.some(
-                        ([min, max]) => statusCode >= min && statusCode <= max
-                    ) && (statusCode == 200 && testCase.expectedBody ? (body == testCase.expectedBody) : true);
-
-                    console.log(
-                        `${isSuccess ? "✅" : "❌"} ${testCase.description}: Response Status Code ${statusCode}, Expected ranges: ${JSON.stringify(testCase.expectedStatus)}`
-                    );
-                    conn.close();
-                    return resolve(isSuccess);
-                } catch {
-
-                }
-            })();
-        });
-
-        // Wait for the read operation or timeout
-        return await readTimeout;
-
+        const conn = await connect({ hostname: host, port });
+        try {
+            conn.unref();
+            await conn.write(encoder.encode(testCase.request));
+            return await readResponse(conn, testCase);
+        } finally {
+            conn.close();
+        }
     } catch (error) {
         console.error(`Error in test "${testCase.description}":`, error);
         return false;
     }
 }
 
+async function readResponse(conn: Connection, testCase: TestCase): Promise<boolean> {
+    const buffer = new Uint8Array(1024);
+    const timeout = Promise.withResolvers<undefined>();
+    const timeoutId = setTimeout(() => timeout.resolve(undefined), 500);
+
+    let bytesRead: number | null | undefined;
+    try {
+        bytesRead = await Promise.race([conn.read(buffer), timeout.promise]);
+    } finally {
+        clearTimeout(timeoutId);
+    }
+
+    if (bytesRead === undefined) {
+        if (testCase.expectedTimeout) {
+            console.error(`✅ ${testCase.description}: Server waited successfully`);
+            return true;
+        }
+        console.error(`❌ ${testCase.description}: Read operation timed out`);
+        return false;
+    }
+
+    const response = decoder.decode(buffer.subarray(0, bytesRead || 0));
+    const statusCode = parseStatusCode(response);
+    const body = parseBody(response);
+
+    const isSuccess = testCase.expectedStatus.some(
+        ([min, max]) => statusCode >= min && statusCode <= max
+    ) && (statusCode == 200 && testCase.expectedBody ? (body == testCase.expectedBody) : true);
+
+    console.log(
+        `${isSuccess ? "✅" : "❌"} ${testCase.description}: Response Status Code ${statusCode}, Expected ranges: ${JSON.stringify(testCase.expectedStatus)}`
+    );
+    return isSuccess;
+}
 
 // Parse the HTTP status code from the response
 function parseStatusCode(response: string): number {
@@ -284,10 +280,10 @@ function parseStatusCode(response: string): number {
     return match ? parseInt(match[1], 10) : 0;
 }
 
-function parseBody(response: string): string {
+function parseBody(response: string): string | undefined {
     const bodyIndex = response.indexOf("\r\n\r\n");
     return bodyIndex !== -1 ? response.slice(bodyIndex + 4) : undefined;
 }
 
 // Run all tests
-runTests();
+if (import.meta.main) runTests();
